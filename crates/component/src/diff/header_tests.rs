@@ -1,9 +1,10 @@
 use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
-    AppContext, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
+    AnyElement, AppContext, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
     TestAppContext, VisualTestContext, Window, div, px,
 };
+use gpui_base::TestTextExt as _;
 
 use super::{
     Diff, DiffAnnotation, DiffFile, DiffLinePosition, DiffSide, DiffState, document::fixture,
@@ -98,6 +99,7 @@ fn single_file(patch: &str) -> DiffFile {
 
 struct Host {
     state: Entity<DiffState>,
+    configure: Rc<dyn Fn(Diff) -> Diff>,
 }
 
 impl Render for Host {
@@ -105,15 +107,27 @@ impl Render for Host {
         div()
             .w(px(600.))
             .h(px(400.))
-            .child(Diff::new(&self.state).size_full())
+            .child((self.configure)(Diff::new(&self.state)).size_full())
     }
 }
 
 /// The text painted into a window showing the diff.
 fn painted_texts(cx: &mut TestAppContext, state: Entity<DiffState>) -> Vec<String> {
+    painted_texts_with(cx, state, |diff| diff)
+}
+
+/// The text painted into a window showing a diff built by `configure`.
+fn painted_texts_with(
+    cx: &mut TestAppContext,
+    state: Entity<DiffState>,
+    configure: impl Fn(Diff) -> Diff + 'static,
+) -> Vec<String> {
     let (_, cx): (_, &mut VisualTestContext) = cx.add_window_view({
         let state = state.clone();
-        move |_, _| Host { state }
+        move |_, _| Host {
+            state: state.clone(),
+            configure: Rc::new(configure),
+        }
     });
     for _ in 0..3 {
         cx.run_until_parked();
@@ -162,5 +176,55 @@ fn a_file_without_rows_hides_its_change_statistics(cx: &mut TestAppContext) {
     assert!(
         texts.iter().any(|text| text == "+1 −1"),
         "a changed file shows its statistics: {texts:?}"
+    );
+}
+
+#[gpui::test]
+fn a_file_without_rows_uses_the_caller_notice(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+
+    // A file without rows can say why the caller did not send a patch,
+    // instead of the notice guessing from the headers alone.
+    let metadata_only =
+        single_file("diff --git a/mode.txt b/mode.txt\nold mode 100644\nnew mode 100755\n");
+    let state = cx.new(|cx| DiffState::new([metadata_only], cx));
+    let texts = painted_texts_with(cx, state, |diff| {
+        diff.notice(|file: &DiffFile, _, _| {
+            (!file.extended_headers().is_empty()).then(|| {
+                div()
+                    .child("Too large to show here: open it in the browser")
+                    .test_text("Too large to show here: open it in the browser")
+            })
+        })
+    });
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == "Too large to show here: open it in the browser"),
+        "the caller's notice replaces the default: {texts:?}"
+    );
+    assert!(
+        !texts
+            .iter()
+            .any(|text| text == "No text changes in this patch"),
+        "the default notice is not also drawn: {texts:?}"
+    );
+}
+
+#[gpui::test]
+fn a_notice_renderer_can_keep_the_default_message(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+
+    let metadata_only =
+        single_file("diff --git a/mode.txt b/mode.txt\nold mode 100644\nnew mode 100755\n");
+    let state = cx.new(|cx| DiffState::new([metadata_only], cx));
+    let texts = painted_texts_with(cx, state, |diff| {
+        diff.notice(|_: &DiffFile, _, _| None::<AnyElement>)
+    });
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == "No text changes in this patch"),
+        "returning None keeps the default notice: {texts:?}"
     );
 }

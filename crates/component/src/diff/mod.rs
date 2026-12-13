@@ -193,6 +193,7 @@ impl DiffAnnotation {
 }
 
 type FileRenderer = Rc<dyn Fn(&DiffFile, &mut Window, &mut App) -> AnyElement>;
+type NoticeRenderer = Rc<dyn Fn(&DiffFile, &mut Window, &mut App) -> Option<AnyElement>>;
 type AnnotationRenderer = Rc<dyn Fn(&DiffAnnotation, &mut Window, &mut App) -> AnyElement>;
 type MarkerRenderer = Rc<dyn Fn(&DiffGutterMarker, &mut Window, &mut App) -> AnyElement>;
 type RangeHandler = Rc<dyn Fn(&DiffLineRange, &mut Window, &mut App)>;
@@ -240,6 +241,7 @@ pub struct Diff {
     horizontal_scrollbar_mode: Option<ScrollbarMode>,
     split_ratio: f32,
     header: HeaderSlots,
+    notice: Option<NoticeRenderer>,
     annotations: Rc<Annotations>,
     annotation_content: Option<AnnotationRenderer>,
     decorations: Rc<Decorations>,
@@ -279,6 +281,7 @@ impl Diff {
             horizontal_scrollbar_mode: None,
             split_ratio: 0.5,
             header: HeaderSlots::default(),
+            notice: None,
             annotations: Rc::default(),
             annotation_content: None,
             decorations: Rc::default(),
@@ -464,6 +467,20 @@ impl Diff {
         E: IntoElement,
     {
         self.header.suffix = Some(file_renderer(render));
+        self
+    }
+    /// Replaces the notice shown in place of the rows of a file that has none,
+    /// such as a binary file or one the caller did not receive a patch for.
+    ///
+    /// Return `None` to keep the default message.
+    pub fn notice<F, E>(mut self, render: F) -> Self
+    where
+        F: Fn(&DiffFile, &mut Window, &mut App) -> Option<E> + 'static,
+        E: IntoElement,
+    {
+        self.notice = Some(Rc::new(move |file, window, cx| {
+            render(file, window, cx).map(|element| element.into_any_element())
+        }));
         self
     }
     /// Compatibility alias for [`Self::render_annotation`].
@@ -677,6 +694,7 @@ fn render_diff(
         change_background: props.change_background,
         soft_wrap,
         header: props.header,
+        notice: props.notice,
         annotations: props.annotations.clone(),
         annotation_content: props.annotation_content,
         decorations: props.decorations,
@@ -999,6 +1017,7 @@ struct CodePresentation {
     change_background: bool,
     soft_wrap: bool,
     header: HeaderSlots,
+    notice: Option<NoticeRenderer>,
     annotations: Rc<Annotations>,
     annotation_content: Option<AnnotationRenderer>,
     decorations: Rc<Decorations>,
@@ -1121,7 +1140,7 @@ fn render_row(
 ) -> AnyElement {
     match row {
         DisplayRow::File(file) => render_file_header(*file, &code, window, cx),
-        DisplayRow::Notice(file) => render_notice(&code.files[*file], cx),
+        DisplayRow::Notice(file) => render_notice(&code.files[*file], &code.notice, window, cx),
         DisplayRow::Hunk { file, hunk } => render_hunk_separator(*file, *hunk, &code, cx),
         DisplayRow::Fold { file, pairs } => render_fold(*file, pairs.clone(), &code, cx),
         DisplayRow::Conflict {
@@ -1625,7 +1644,19 @@ fn change_statistics(document: &DiffFile) -> Option<SharedString> {
 }
 
 /// Summarizes a file without source rows: binary, metadata-only or empty.
-fn render_notice(file: &DiffFile, cx: &App) -> AnyElement {
+///
+/// A caller-supplied notice replaces it when it returns an element.
+fn render_notice(
+    file: &DiffFile,
+    notice: &Option<NoticeRenderer>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    if let Some(render) = notice {
+        if let Some(element) = render(file, window, cx) {
+            return element;
+        }
+    }
     let message = if !file.has_changes() {
         t!("Diff.NoChanges")
     } else if file.is_binary() {
@@ -1648,7 +1679,12 @@ fn render_notice(file: &DiffFile, cx: &App) -> AnyElement {
                 .cloned()
                 .map(|line| div().child(line)),
         )
-        .child(div().text_sm().child(message.to_string()))
+        .child(
+            div()
+                .text_sm()
+                .child(message.to_string())
+                .test_text(message.to_string()),
+        )
         .into_any_element()
 }
 
