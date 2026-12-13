@@ -13,6 +13,7 @@ use gpui_base::{LogicalStyledExt as _, TestSupportExt as _};
 pub struct SidebarGroup<E: SidebarItem + 'static> {
     label: SharedString,
     suffix: Option<Rc<dyn Fn(&mut Window, &mut App) -> AnyElement + 'static>>,
+    footer: Option<Rc<dyn Fn(&mut Window, &mut App) -> AnyElement + 'static>>,
     collapsed: bool,
     children: Vec<E>,
 }
@@ -23,6 +24,7 @@ impl<E: SidebarItem> SidebarGroup<E> {
         Self {
             label: label.into(),
             suffix: None,
+            footer: None,
             collapsed: false,
             children: Vec::new(),
         }
@@ -39,6 +41,22 @@ impl<E: SidebarItem> SidebarGroup<E> {
         S: IntoElement,
     {
         self.suffix = Some(Rc::new(move |window, cx| {
+            builder(window, cx).into_any_element()
+        }));
+        self
+    }
+
+    /// Set content to show below the group's items, such as an action row
+    /// that adds an item, or a hint for an empty group.
+    ///
+    /// Unlike the header, it stays visible while the group is collapsed; the
+    /// builder can render an icon-only form for that case.
+    pub fn footer<F, S>(mut self, builder: F) -> Self
+    where
+        F: Fn(&mut Window, &mut App) -> S + 'static,
+        S: IntoElement,
+    {
+        self.footer = Some(Rc::new(move |window, cx| {
             builder(window, cx).into_any_element()
         }));
         self
@@ -131,6 +149,20 @@ impl<E: SidebarItem> SidebarItem for SidebarGroup<E> {
                             .into_any_element()
                     })),
             )
+            .when_some(self.footer, |this, footer| {
+                this.child(
+                    h_flex()
+                        .flex_row_dir(cx)
+                        .flex_shrink_0()
+                        .gap_2()
+                        .px_2()
+                        .rounded(cx.theme().radius)
+                        .text_xs()
+                        .text_color(cx.theme().sidebar_foreground.opacity(0.7))
+                        .h_8()
+                        .child(footer(window, cx)),
+                )
+            })
     }
 }
 
@@ -139,27 +171,55 @@ mod tests {
     use gpui::{Context, Render, TestAppContext, px};
 
     use super::*;
-    use crate::sidebar::SidebarMenu;
+    #[derive(Clone)]
+    struct TestItem;
+
+    impl Collapsible for TestItem {
+        fn is_collapsed(&self) -> bool {
+            false
+        }
+
+        fn collapsed(self, _: bool) -> Self {
+            self
+        }
+    }
+
+    impl SidebarItem for TestItem {
+        fn render(self, id: impl Into<ElementId>, _: &mut Window, _: &mut App) -> impl IntoElement {
+            div()
+                .id(id)
+                .debug_selector(|| "group-item".into())
+                .size(px(16.))
+        }
+    }
 
     struct GroupHarness {
         collapsed: bool,
+        footer: bool,
     }
 
     impl Render for GroupHarness {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div().w(px(240.)).child(
-                SidebarGroup::<SidebarMenu>::new("A project name long enough to shorten")
-                    .suffix(|_, _| div().debug_selector(|| "group-suffix".into()).size(px(16.)))
-                    .collapsed(self.collapsed)
-                    .render("group", window, cx),
-            )
+            let group = SidebarGroup::<TestItem>::new("A project name long enough to shorten")
+                .suffix(|_, _| div().debug_selector(|| "group-suffix".into()).size(px(16.)))
+                .child(TestItem)
+                .collapsed(self.collapsed);
+            let group = if self.footer {
+                group.footer(|_, _| div().debug_selector(|| "group-footer".into()).size(px(16.)))
+            } else {
+                group
+            };
+            div().w(px(240.)).child(group.render("group", window, cx))
         }
     }
 
     #[gpui::test]
     fn the_suffix_sits_at_the_end_of_the_header(cx: &mut TestAppContext) {
         cx.update(crate::init);
-        let (_, cx) = cx.add_window_view(|_, _| GroupHarness { collapsed: false });
+        let (_, cx) = cx.add_window_view(|_, _| GroupHarness {
+            collapsed: false,
+            footer: false,
+        });
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         let suffix = cx
@@ -175,10 +235,65 @@ mod tests {
     #[gpui::test]
     fn a_collapsed_group_hides_the_suffix(cx: &mut TestAppContext) {
         cx.update(crate::init);
-        let (_, cx) = cx.add_window_view(|_, _| GroupHarness { collapsed: true });
+        let (_, cx) = cx.add_window_view(|_, _| GroupHarness {
+            collapsed: true,
+            footer: false,
+        });
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         assert!(cx.debug_bounds("group-suffix").is_none());
+    }
+
+    #[gpui::test]
+    fn a_group_without_a_footer_renders_only_its_items(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| GroupHarness {
+            collapsed: false,
+            footer: false,
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert!(cx.debug_bounds("group-footer").is_none());
+        assert!(
+            cx.debug_bounds("group-item").is_some(),
+            "the group's items are still drawn"
+        );
+    }
+
+    #[gpui::test]
+    fn the_footer_renders_after_the_items(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| GroupHarness {
+            collapsed: false,
+            footer: true,
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let items = cx.debug_bounds("group-item").expect("the items are drawn");
+        let footer = cx
+            .debug_bounds("group-footer")
+            .expect("the footer is drawn");
+        assert!(
+            items.origin.y + items.size.height <= footer.origin.y,
+            "the footer follows the items: items {items:?}, footer {footer:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn the_footer_survives_collapse(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        for collapsed in [false, true] {
+            let (_, cx) = cx.add_window_view(|_, _| GroupHarness {
+                collapsed,
+                footer: true,
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+
+            assert!(
+                cx.debug_bounds("group-footer").is_some(),
+                "the footer is drawn with collapsed = {collapsed}"
+            );
+        }
     }
 
     /// The group label names the menus inside it, also when the collapsed
@@ -190,7 +305,10 @@ mod tests {
 
         cx.update(crate::init);
         for collapsed in [false, true] {
-            let (_, cx) = cx.add_window_view(|_, _| GroupHarness { collapsed });
+            let (_, cx) = cx.add_window_view(|_, _| GroupHarness {
+                collapsed,
+                footer: false,
+            });
             cx.update(|window, cx| window.draw(cx).clear(cx));
             cx.update(|window, _| {
                 let group = find(window, &[], &"group".into()).expect("group is drawn");
