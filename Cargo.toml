@@ -44,6 +44,7 @@ members = [
     "crates/shell",
 ]
 resolver = "2"
+exclude = ["vendor/gpui"]
 
 [workspace.package]
 edition = "2024"
@@ -205,3 +206,8 @@ consts = "consts"
 
 [workspace.metadata.cargo-machete]
 ignored = ["log", "anyhow", "serde"]
+
+# GPUI 0.3.0 with the deferred-draw refresh fix (zed-industries/zed#67834).
+# Remove this patch once a released GPUI contains it.
+[patch.crates-io]
+gpui = { path = "vendor/gpui" }

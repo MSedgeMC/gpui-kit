@@ -19,6 +19,8 @@ mod styled;
 mod time;
 mod title_bar;
 mod touch_selection;
+#[cfg(test)]
+mod view_cache;
 mod virtual_list;
 mod window_border;
 mod window_ext;
