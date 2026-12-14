@@ -29,6 +29,7 @@ pub struct TextViewMotion {
     stream_fade: Duration,
     stream_fade_stagger: Duration,
     stream_fade_easing: Easing,
+    respect_reduce_motion: bool,
 }
 
 impl Default for TextViewMotion {
@@ -37,6 +38,7 @@ impl Default for TextViewMotion {
             stream_fade: Duration::ZERO,
             stream_fade_stagger: Duration::ZERO,
             stream_fade_easing: Easing::default(),
+            respect_reduce_motion: true,
         }
     }
 }
@@ -59,6 +61,14 @@ impl TextViewMotion {
     /// The curve the appended text fades in along.
     pub fn with_stream_fade_easing(mut self, easing: Easing) -> Self {
         self.stream_fade_easing = easing;
+        self
+    }
+
+    /// Whether the app-wide reduce-motion preference turns the stream fade
+    /// off (the default). Pass `false` when the fade carries information the
+    /// app wants to keep, such as which words a streamed answer just added.
+    pub fn respect_reduce_motion(mut self, respect: bool) -> Self {
+        self.respect_reduce_motion = respect;
         self
     }
 
@@ -333,7 +343,7 @@ impl StreamFadeTracker {
         if self.segments.is_empty() {
             return None;
         }
-        if reduce_motion || !self.is_enabled() {
+        if (reduce_motion && self.motion.respect_reduce_motion) || !self.is_enabled() {
             self.segments.clear();
             return None;
         }
@@ -650,6 +660,47 @@ mod tests {
         let zero_fade =
             TextViewMotion::default().with_stream_fade_stagger(Duration::from_millis(100));
         assert_eq!(zero_fade.stagger_step(10), Duration::ZERO);
+    }
+
+    #[test]
+    fn stream_fade_can_opt_out_of_app_reduce_motion() {
+        let now = Instant::now();
+        let mut tracker = StreamFadeTracker::default();
+        tracker.set_motion(
+            TextViewMotion::default()
+                .with_stream_fade(Duration::from_millis(600))
+                .respect_reduce_motion(false),
+        );
+        tracker.segments.push((
+            TextLeafKey::block(0),
+            vec![FadeSegment {
+                range: 0..4,
+                started_at: now,
+            }],
+        ));
+
+        // The app asks for reduced motion, but this view's fade carries information.
+        let frame = tracker
+            .frame(now, true)
+            .expect("an opted-in stream fade still runs");
+        assert!(frame.fades(TextLeafKey::block(0)).is_some());
+    }
+
+    #[test]
+    fn stream_fade_still_follows_app_reduce_motion_by_default() {
+        let now = Instant::now();
+        let mut tracker = StreamFadeTracker::default();
+        tracker.set_motion(TextViewMotion::default().with_stream_fade(Duration::from_millis(600)));
+        tracker.segments.push((
+            TextLeafKey::block(0),
+            vec![FadeSegment {
+                range: 0..4,
+                started_at: now,
+            }],
+        ));
+
+        assert!(tracker.frame(now, true).is_none());
+        assert!(tracker.segments.is_empty());
     }
 
     #[test]
