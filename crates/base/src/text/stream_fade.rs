@@ -3,7 +3,9 @@
 //! as one chunk, or word by word (character by character for CJK) when
 //! [`TextViewMotion::stream_fade_stagger`] separates them. A long update
 //! compresses its stagger so the last word still starts within one fade -- see
-//! [`TextViewMotion::stagger_step`].
+//! [`TextViewMotion::stagger_step`]. The fade honors the app-wide
+//! reduce-motion preference unless the view opts out with
+//! [`TextViewMotion::with_respect_reduce_motion`].
 //!
 //! The tracker compares rendered text, not source, so `**bo` completing into
 //! bold `bold` fades the changed glyphs rather than mapping source bytes.
@@ -29,6 +31,7 @@ pub struct TextViewMotion {
     stream_fade: Duration,
     stream_fade_stagger: Duration,
     stream_fade_easing: Easing,
+    respect_reduce_motion: bool,
 }
 
 impl Default for TextViewMotion {
@@ -37,6 +40,7 @@ impl Default for TextViewMotion {
             stream_fade: Duration::ZERO,
             stream_fade_stagger: Duration::ZERO,
             stream_fade_easing: Easing::default(),
+            respect_reduce_motion: true,
         }
     }
 }
@@ -60,6 +64,20 @@ impl TextViewMotion {
     pub fn with_stream_fade_easing(mut self, easing: Easing) -> Self {
         self.stream_fade_easing = easing;
         self
+    }
+
+    /// Whether the stream fade honors the app-wide reduce-motion preference
+    /// (the default). A view whose fade carries information, such as which
+    /// words just arrived, can opt out and keep fading while the rest of the
+    /// app stays reduced.
+    pub fn with_respect_reduce_motion(mut self, respect: bool) -> Self {
+        self.respect_reduce_motion = respect;
+        self
+    }
+
+    /// Whether the stream fade is dropped when the app asks to reduce motion.
+    pub fn respects_reduce_motion(&self) -> bool {
+        self.respect_reduce_motion
     }
 
     pub fn stream_fade(&self) -> Duration {
@@ -333,7 +351,7 @@ impl StreamFadeTracker {
         if self.segments.is_empty() {
             return None;
         }
-        if reduce_motion || !self.is_enabled() {
+        if (reduce_motion && self.motion.respects_reduce_motion()) || !self.is_enabled() {
             self.segments.clear();
             return None;
         }
@@ -661,5 +679,36 @@ mod tests {
         assert!(prefix > 1 && !new.is_char_boundary(prefix));
         assert_eq!(floor_char_boundary([new].into_iter(), prefix), 1);
         assert_eq!(floor_char_boundary(["a", "中"].into_iter(), 4), 4);
+    }
+
+    #[test]
+    fn stream_fade_can_opt_out_of_reduce_motion() {
+        let now = Instant::now();
+        let mut tracker = StreamFadeTracker::default();
+        tracker.set_motion(
+            TextViewMotion::default()
+                .with_stream_fade(Duration::from_millis(600))
+                .with_respect_reduce_motion(false),
+        );
+        tracker.segments.push((
+            TextLeafKey::block(0),
+            vec![FadeSegment {
+                range: 0..5,
+                started_at: now,
+            }],
+        ));
+        // The app reduced component motion, but this view asked for its fade.
+        assert!(tracker.frame(now, true).is_some());
+
+        // The default keeps honoring the app-wide preference.
+        tracker.set_motion(TextViewMotion::default().with_stream_fade(Duration::from_millis(600)));
+        tracker.segments.push((
+            TextLeafKey::block(0),
+            vec![FadeSegment {
+                range: 0..5,
+                started_at: now,
+            }],
+        ));
+        assert!(tracker.frame(now, true).is_none());
     }
 }
