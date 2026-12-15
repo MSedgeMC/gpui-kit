@@ -96,6 +96,7 @@ struct SelectOptions {
     disabled: bool,
     appearance: bool,
     focus_ring_enabled: bool,
+    menu_style: Option<StyleRefinement>,
 }
 
 impl Default for SelectOptions {
@@ -114,6 +115,7 @@ impl Default for SelectOptions {
             disabled: false,
             appearance: true,
             focus_ring_enabled: true,
+            menu_style: None,
             search_placeholder: None,
             highlight_matches: false,
         }
@@ -136,6 +138,8 @@ where
     icon: Option<Icon>,
     title_prefix: Option<SharedString>,
     focus_ring_enabled: bool,
+    /// Styling for the dropdown surface, from [`Select::menu_style`].
+    menu_style: Option<StyleRefinement>,
     /// The menu just opened: reveal the committed item on its first frame.
     reveal_selected: bool,
 }
@@ -304,6 +308,7 @@ where
             icon: None,
             title_prefix: None,
             focus_ring_enabled: true,
+            menu_style: None,
             reveal_selected: false,
         }
     }
@@ -643,6 +648,9 @@ where
                                     Length::Definite(w) => this.w(w),
                                 })
                                 .popover_style(cx)
+                                .when_some(self.menu_style.clone(), |this, style| {
+                                    this.refine_style(&style)
+                                })
                                 .child(
                                     List::new(&self.state.list)
                                         .when_some(
@@ -689,6 +697,15 @@ where
     /// Sets an explicit identity for the select root.
     pub fn id(mut self, id: impl Into<ElementId>) -> Self {
         self.id = id.into();
+        self
+    }
+
+    /// Styles the dropdown surface, and the rows that inherit from it.
+    ///
+    /// Applied over the theme's popover style, so one select's list can look
+    /// different from the app theme.
+    pub fn menu_style(mut self, style: StyleRefinement) -> Self {
+        self.options.menu_style = Some(style);
         self
     }
 
@@ -875,6 +892,7 @@ where
             this.state.disabled = opts.disabled;
             this.state.appearance = opts.appearance;
             this.focus_ring_enabled = opts.focus_ring_enabled;
+            this.menu_style = opts.menu_style;
             this.icon = opts.icon;
             this.title_prefix = opts.title_prefix;
 
@@ -921,6 +939,60 @@ mod tests {
         searchable_list::{SearchableListDelegate as _, SearchableVec},
         select::{Select, SelectGroup, SelectState},
     };
+
+    struct MenuStyleProbe {
+        state: gpui::Entity<SelectState<SearchableVec<String>>>,
+        seen: std::rc::Rc<std::cell::RefCell<Option<gpui::Hsla>>>,
+    }
+
+    impl gpui::Render for MenuStyleProbe {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+
+            let seen = self.seen.clone();
+            gpui::div().child(
+                Select::new(&self.state)
+                    .menu_style(gpui::StyleRefinement::default().text_color(gpui::red()))
+                    .empty(move |_, _| {
+                        let seen = seen.clone();
+                        gpui::canvas(
+                            move |_, window, _| {
+                                *seen.borrow_mut() = Some(window.text_style().color);
+                            },
+                            |_, _, _, _| {},
+                        )
+                    }),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn menu_style_reaches_the_dropdown(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let state = cx.new(|cx| {
+                SelectState::new(SearchableVec::new(Vec::<String>::new()), None, window, cx)
+            });
+            MenuStyleProbe {
+                state,
+                seen: Default::default(),
+            }
+        });
+        let state = view.read_with(cx, |view, _| view.state.clone());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        state.update(cx, |state, cx| state.set_open(true, cx));
+        for _ in 0..3 {
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+        }
+        assert_eq!(
+            view.read_with(cx, |view, _| view.seen.borrow().clone()),
+            Some(gpui::red())
+        );
+    }
 
     struct MenuSideProbe {
         state: gpui::Entity<SelectState<SearchableVec<String>>>,

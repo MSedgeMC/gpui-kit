@@ -4,14 +4,16 @@ use crate::actions::{SelectLeft, SelectRight};
 use crate::beyond_window::ExtendBeyondWindow as _;
 use crate::menu::menu_item::MenuItemElement;
 use crate::scroll::ScrollableElement;
-use crate::{ActiveTheme, ElementExt, Icon, IconName, Sizable as _, h_flex, v_flex};
+use crate::{
+    ActiveTheme, ElementExt, Icon, IconName, Sizable as _, StyledExt as _, h_flex, v_flex,
+};
 use crate::{Side, Size, kbd::Kbd};
 use gpui::{
     Action, Anchor, AnyElement, App, AppContext, AvailableSpace, Bounds, Context, DismissEvent,
     Edges, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
     KeyBinding, ParentElement, Pixels, Rems, Render, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, anchored, canvas, deferred, div,
-    prelude::FluentBuilder, px, rems,
+    StatefulInteractiveElement, StyleRefinement, Styled, WeakEntity, Window, anchored, canvas,
+    deferred, div, prelude::FluentBuilder, px, rems,
 };
 use gpui::{ClickEvent, Half, MouseDownEvent, OwnedMenuItem, Point, Subscription};
 use gpui_base::{LayoutDirection, LogicalStyledExt as _, TestSupportExt as _};
@@ -375,6 +377,8 @@ pub struct PopupMenu {
     /// done, so the user's scrolling is not overridden afterwards.
     scroll_to_checked_frames: u8,
     external_link_icon: bool,
+    /// Extra styling for the popup surface, applied over the theme's popover style.
+    menu_style: Option<StyleRefinement>,
     scroll_handle: ScrollHandle,
     /// The side of its parent menu this submenu is on, as last drawn.
     side: Side,
@@ -426,11 +430,22 @@ impl PopupMenu {
             scroll_to_checked_frames: SCROLL_TO_CHECKED_FRAMES,
             scroll_handle: ScrollHandle::default(),
             external_link_icon: true,
+            menu_style: None,
             size: Size::default(),
             side: Side::Right,
             priority: gpui_base::POPUP_PRIORITY,
             _subscriptions: vec![],
         }
+    }
+
+    /// Styles the popup surface, and the rows that inherit from it.
+    ///
+    /// The style is applied over the theme's popover style, so one menu can
+    /// look different from the app theme, for example a dark menu on a dark
+    /// panel in a light app. Submenus inherit it unless they set their own.
+    pub fn menu_style(mut self, style: StyleRefinement) -> Self {
+        self.menu_style = Some(style);
+        self
     }
 
     pub fn build(
@@ -1428,9 +1443,15 @@ impl PopupMenu {
                 cx.notify();
             }))
             .when_some(item.a11y_label(), |this, label| this.aria_label(label))
-            .checked(
-                (item.is_checked() || self.checkable.contains(&ix)).then(|| item.is_checked()),
-            );
+            .checked((item.is_checked() || self.checkable.contains(&ix)).then(|| item.is_checked()))
+            // The row paints its own theme text color, so carry the menu's text
+            // style down to it instead of relying on inheritance from the popup.
+            .when_some(self.menu_style.as_ref(), |this, style| {
+                this.refine_style(&StyleRefinement {
+                    text: style.text.clone(),
+                    ..Default::default()
+                })
+            });
 
         match item {
             PopupMenuItem::Separator => this
@@ -1721,12 +1742,15 @@ impl Render for PopupMenu {
         // `submenu()`-built children.
         let parent = cx.entity().downgrade();
         let parent_priority = self.priority;
+        let menu_style = self.menu_style.clone();
         for item in &self.menu_items {
             if let PopupMenuItem::Submenu { label, menu, .. } = item {
                 if menu.read(cx).parent_menu.is_none() {
+                    let menu_style = menu_style.clone();
                     menu.update(cx, |menu, _| {
                         menu.parent_menu = Some(parent.clone());
                         menu.priority = parent_priority + 1;
+                        menu.menu_style = menu.menu_style.take().or(menu_style);
                         menu.accessibility_label
                             .get_or_insert_with(|| label.clone());
                     });
@@ -1781,6 +1805,9 @@ impl Render for PopupMenu {
             .on_mouse_down_out(cx.listener(Self::on_mouse_down_out))
             .popover_style(cx)
             .text_color(cx.theme().popover_foreground)
+            .when_some(self.menu_style.clone(), |this, style| {
+                this.refine_style(&style)
+            })
             .relative()
             .occlude()
             .child(
@@ -1884,6 +1911,36 @@ mod tests {
         [PlainAction, ElementAction]
     );
     const ELEMENT_SHORTCUT_CONTEXT: &str = "popup_menu_test_element_shortcut";
+
+    #[gpui::test]
+    fn menu_style_reaches_the_rows(cx: &mut gpui::TestAppContext) {
+        use gpui::Styled as _;
+
+        cx.update(crate::init);
+        let expected = gpui::red();
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let (_, cx) = cx.add_window_view({
+            let seen = seen.clone();
+            move |_, cx| {
+                PopupMenu::new(cx)
+                    .menu_style(gpui::StyleRefinement::default().text_color(expected))
+                    .item(PopupMenuItem::element({
+                        let seen = seen.clone();
+                        move |_, _| {
+                            let seen = seen.clone();
+                            canvas(
+                                move |_, window, _| {
+                                    *seen.borrow_mut() = Some(window.text_style().color);
+                                },
+                                |_, _, _, _| {},
+                            )
+                        }
+                    }))
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(*seen.borrow(), Some(expected));
+    }
 
     #[test]
     fn an_item_icon_keeps_the_size_it_was_given() {
