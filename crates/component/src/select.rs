@@ -922,6 +922,94 @@ mod tests {
         select::{Select, SelectGroup, SelectState},
     };
 
+    /// An item that records the theme its row is rendered with.
+    #[derive(Clone)]
+    struct ThemeProbeItem {
+        title: gpui::SharedString,
+        seen: std::rc::Rc<std::cell::RefCell<Vec<gpui::Hsla>>>,
+    }
+
+    impl crate::searchable_list::SearchableListItem for ThemeProbeItem {
+        type Value = gpui::SharedString;
+
+        fn title(&self) -> gpui::SharedString {
+            self.title.clone()
+        }
+
+        fn value(&self) -> &Self::Value {
+            &self.title
+        }
+
+        fn render(&self, _: &mut gpui::Window, cx: &mut gpui::App) -> impl gpui::IntoElement {
+            use crate::ActiveTheme as _;
+            use gpui::ParentElement as _;
+
+            self.seen.borrow_mut().push(cx.theme().background);
+            gpui::div().child(self.title.clone())
+        }
+    }
+
+    struct ThemeProbe {
+        state: gpui::Entity<SelectState<SearchableVec<ThemeProbeItem>>>,
+        theme: crate::Theme,
+    }
+
+    impl gpui::Render for ThemeProbe {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+
+            let state = self.state.clone();
+            let theme = self.theme.clone();
+            gpui::div()
+                .w(gpui::px(300.))
+                .child(crate::theme_scope(cx, theme, move |_| Select::new(&state)))
+        }
+    }
+
+    /// The dropdown is drawn in a deferred popup, so its rows are built after
+    /// the Select's own render pass. They must still see the theme of the
+    /// region that built the Select.
+    #[gpui::test]
+    fn the_dropdown_rows_inherit_the_theme_of_their_region(cx: &mut TestAppContext) {
+        use crate::ActiveTheme as _;
+
+        cx.update(crate::init);
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut theme = cx.theme().clone();
+            theme.colors.background = gpui::red();
+            ThemeProbe {
+                state: cx.new(|cx| {
+                    SelectState::new(
+                        SearchableVec::new(vec![ThemeProbeItem {
+                            title: "One".into(),
+                            seen: seen.clone(),
+                        }]),
+                        None,
+                        window,
+                        cx,
+                    )
+                }),
+                theme,
+            }
+        });
+        let expected = view.read_with(cx, |view, _| view.theme.colors.background);
+        let state = view.read_with(cx, |view, _| view.state.clone());
+        state.update(cx, |state, cx| state.set_open(true, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let seen = seen.borrow();
+        assert!(!seen.is_empty(), "the dropdown drew no rows");
+        assert!(
+            seen.iter().all(|background| *background == expected),
+            "the dropdown rows did not inherit the region theme: {seen:?}",
+        );
+    }
+
     struct MenuSideProbe {
         state: gpui::Entity<SelectState<SearchableVec<String>>>,
         top: gpui::Pixels,

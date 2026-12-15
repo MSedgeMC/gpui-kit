@@ -3,7 +3,8 @@ use crate::{
     scroll::ScrollbarMode, sheet::SheetSettings,
 };
 use gpui::{
-    App, Global, Hsla, IsZero as _, Pixels, SharedString, Window, WindowAppearance,
+    AnyElement, App, Bounds, Element, ElementId, Global, GlobalElementId, Hsla, InspectorElementId,
+    IntoElement, IsZero as _, LayoutId, Pixels, SharedString, Window, WindowAppearance,
     prelude::FluentBuilder as _, px,
 };
 pub use gpui_base::{
@@ -13,6 +14,7 @@ pub use gpui_base::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{
+    cell::Cell,
     ops::{Deref, DerefMut},
     rc::Rc,
     sync::Arc,
@@ -49,6 +51,201 @@ impl ActiveTheme for App {
     #[inline(always)]
     fn theme(&self) -> &Theme {
         Theme::global(self)
+    }
+}
+
+/// Applies a theme to everything its child draws.
+///
+/// The theme is active while the child is laid out, prepainted and painted,
+/// not only while its element tree is built: a list's rows, built during
+/// prepaint, and a deferred popup, prepainted after the surrounding view, both
+/// read the scoped theme.
+///
+/// Build a region with [`theme_scope`], and carry the theme into content that
+/// is prepainted later with [`ThemeScope::inherit`].
+pub struct ThemeScope {
+    theme: Theme,
+    child: AnyElement,
+}
+
+impl ThemeScope {
+    /// Wraps `child` in `theme`.
+    pub fn new(theme: Theme, child: impl IntoElement) -> Self {
+        Self {
+            theme,
+            child: child.into_any_element(),
+        }
+    }
+
+    /// Wraps `child` in the theme active now, when a scope is active.
+    ///
+    /// Use this for content prepainted after the region that built it, such as
+    /// a deferred popup: its prepaint and paint run outside the region's
+    /// scope, so it has to carry the theme with it. Without an active scope
+    /// this is just `child`.
+    pub fn inherit(cx: &App, child: impl IntoElement) -> AnyElement {
+        if theme_scope_depth() == 0 {
+            return child.into_any_element();
+        }
+        ThemeScope::new(cx.theme().clone(), child).into_any_element()
+    }
+}
+
+impl Element for ThemeScope {
+    type RequestLayoutState = <AnyElement as Element>::RequestLayoutState;
+    type PrepaintState = <AnyElement as Element>::PrepaintState;
+
+    fn id(&self) -> Option<ElementId> {
+        self.child.id()
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        self.child.source_location()
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let theme = self.theme.clone();
+        with_theme(cx, theme, |cx| {
+            Element::request_layout(&mut self.child, id, inspector_id, window, cx)
+        })
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let theme = self.theme.clone();
+        with_theme(cx, theme, |cx| {
+            Element::prepaint(
+                &mut self.child,
+                id,
+                inspector_id,
+                bounds,
+                layout,
+                window,
+                cx,
+            )
+        })
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let theme = self.theme.clone();
+        with_theme(cx, theme, |cx| {
+            Element::paint(
+                &mut self.child,
+                id,
+                inspector_id,
+                bounds,
+                layout,
+                prepaint,
+                window,
+                cx,
+            )
+        })
+    }
+}
+
+thread_local! {
+    /// How many [`ThemeScope`]s are active on this thread.
+    static THEME_SCOPE_DEPTH: Cell<usize> = const { Cell::new(0) };
+}
+
+fn theme_scope_depth() -> usize {
+    THEME_SCOPE_DEPTH.with(Cell::get)
+}
+
+/// Runs `f` with `theme` as the application theme, then restores the previous
+/// one.
+///
+/// Every reader, including [`Theme::global`] and [`Theme::global_mut`], sees
+/// the same theme while `f` runs, so a scoped edit cannot read back a value
+/// different from the one it wrote. The edit is discarded with the scope.
+fn with_theme<R>(cx: &mut App, theme: Theme, f: impl FnOnce(&mut App) -> R) -> R {
+    let previous = cx.theme().clone();
+    cx.set_global(theme);
+    THEME_SCOPE_DEPTH.with(|depth| depth.set(depth.get() + 1));
+    let result = f(cx);
+    THEME_SCOPE_DEPTH.with(|depth| depth.set(depth.get() - 1));
+    cx.set_global(previous);
+    result
+}
+
+/// Builds an element with `theme` active for the whole subtree.
+///
+/// The theme is active while `build` runs and, through the returned
+/// [`ThemeScope`], while the element is laid out, prepainted and painted.
+/// Deferred popups built inside the region inherit it through
+/// [`ThemeScope::inherit`].
+///
+/// An edit made through [`Theme::global_mut`] inside the region lasts only as
+/// long as the region: the application theme comes back when it ends.
+///
+/// ```ignore
+/// fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+///     div().child(theme_scope(cx, self.viewer_theme.clone(), |cx| {
+///         v_flex().child(Select::new(&self.order))
+///     }))
+/// }
+/// ```
+pub fn theme_scope<R: IntoElement>(
+    cx: &mut App,
+    theme: Theme,
+    build: impl FnOnce(&mut App) -> R,
+) -> ThemeScope {
+    let scoped = theme.clone();
+    with_theme(cx, theme, move |cx| ThemeScope::new(scoped, build(cx)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{AppContext as _, TestAppContext};
+
+    /// Inside a scope, readers and writers agree on the scoped theme, and the
+    /// application theme comes back once the scope ends.
+    #[gpui::test]
+    fn a_theme_scope_applies_to_readers_and_writers_and_restores(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let application = cx.update(|cx| cx.theme().clone());
+        let mut scoped = application.clone();
+        scoped.colors.background = gpui::red();
+
+        let mut seen = None;
+        cx.update(|cx| {
+            theme_scope(cx, scoped.clone(), |cx| {
+                assert_eq!(Theme::global(cx).colors.background, gpui::red());
+                Theme::global_mut(cx).colors.background = gpui::blue();
+                assert_eq!(cx.theme().background, gpui::blue());
+                seen = Some(cx.theme().background);
+                gpui::div()
+            });
+        });
+
+        assert_eq!(seen, Some(gpui::blue()));
+        assert_eq!(
+            cx.update(|cx| cx.theme().background),
+            application.colors.background
+        );
     }
 }
 

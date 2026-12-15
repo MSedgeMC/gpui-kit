@@ -12,7 +12,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 
-use crate::{input::AnyInputState, menu::PopupMenu, root::WindowState};
+use crate::{ThemeScope, input::AnyInputState, menu::PopupMenu, root::WindowState};
 
 actions!(
     menu,
@@ -246,10 +246,13 @@ struct DeferredMenu {
 
 impl DeferredMenu {
     #[cfg(not(feature = "gpui-fast"))]
-    fn build_menu(&self, window: &mut Window, _: &App) -> AnyElement {
-        deferred(anchored().child(self.scroll_blocker(window).child(self.menu())))
-            .with_priority(gpui_base::POPUP_PRIORITY)
-            .into_any()
+    fn build_menu(&self, window: &mut Window, cx: &App) -> AnyElement {
+        deferred(ThemeScope::inherit(
+            cx,
+            anchored().child(self.scroll_blocker(window).child(self.menu())),
+        ))
+        .with_priority(gpui_base::POPUP_PRIORITY)
+        .into_any()
     }
 
     /// The menu is shown beyond the window, in a layer of its own; the scroll
@@ -260,11 +263,14 @@ impl DeferredMenu {
 
         div()
             .child(
-                deferred(anchored().child(self.scroll_blocker(window)))
-                    .with_priority(gpui_base::POPUP_PRIORITY),
+                deferred(ThemeScope::inherit(
+                    cx,
+                    anchored().child(self.scroll_blocker(window)),
+                ))
+                .with_priority(gpui_base::POPUP_PRIORITY),
             )
             .child(
-                deferred(self.menu())
+                deferred(ThemeScope::inherit(cx, self.menu()))
                     .with_priority(gpui_base::POPUP_PRIORITY)
                     .extend_beyond_window(cx),
             )

@@ -6,7 +6,7 @@ use gpui::{
 };
 use std::{cell::Cell, rc::Rc, time::Duration};
 
-use crate::{ActiveTheme as _, ThemeStyled as _};
+use crate::{ActiveTheme as _, ThemeScope, ThemeStyled as _};
 use crate::{
     Selectable, StyledExt as _,
     animation::ease_out_cubic,
@@ -94,15 +94,18 @@ pub(crate) fn dropdown_popup(
     // Read out here: the animation runs long after `cx` is gone.
     let ring = popover_ring(cx);
 
-    dropdown_positioner(bounds).child(surface.with_animation(
-        id,
-        Animation::new(DROPDOWN_ENTER_DURATION).with_easing(ease_out_cubic),
-        move |surface, delta| {
-            surface
-                .top(px(travel * (1. - delta)))
-                .opacity(delta)
-                .shadow(popover_shadow(ring, delta * delta * delta))
-        },
+    dropdown_positioner(bounds).child(ThemeScope::inherit(
+        cx,
+        surface.with_animation(
+            id,
+            Animation::new(DROPDOWN_ENTER_DURATION).with_easing(ease_out_cubic),
+            move |surface, delta| {
+                surface
+                    .top(px(travel * (1. - delta)))
+                    .opacity(delta)
+                    .shadow(popover_shadow(ring, delta * delta * delta))
+            },
+        ),
     ))
 }
 
