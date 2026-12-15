@@ -5,6 +5,7 @@ use gpui::{
 
 use crate::{
     ActiveTheme, Disableable as _, Icon, IconName, IndexPath, Sizable as _, Size, StyleSized as _,
+    Theme,
     list::{ListDelegate, ListState},
 };
 
@@ -40,6 +41,8 @@ pub(crate) struct SearchableListAdapter<D: SearchableListDelegate + 'static> {
     pub(crate) size: Size,
     /// Override the trailing check icon; defaults to `IconName::Check`.
     pub(crate) check_icon: Option<Icon>,
+    /// Paint the rows with this theme instead of the application theme.
+    pub(crate) theme: Option<Theme>,
 }
 
 impl<D: SearchableListDelegate + 'static> SearchableListAdapter<D> {
@@ -61,6 +64,7 @@ impl<D: SearchableListDelegate + 'static> SearchableListAdapter<D> {
             on_render_empty: Box::new(on_render_empty),
             size: Size::default(),
             check_icon: None,
+            theme: None,
         }
     }
 
@@ -94,6 +98,11 @@ impl<D: SearchableListDelegate + 'static> ListDelegate for SearchableListAdapter
 
         #[allow(deprecated)]
         let item = self.delegate.section(section)?;
+        let muted_foreground = self
+            .theme
+            .as_ref()
+            .map(|theme| theme.muted_foreground)
+            .unwrap_or_else(|| cx.theme().muted_foreground);
 
         Some(
             div()
@@ -101,7 +110,7 @@ impl<D: SearchableListDelegate + 'static> ListDelegate for SearchableListAdapter
                 .px_2()
                 .list_size(self.size)
                 .text_sm()
-                .text_color(cx.theme().muted_foreground)
+                .text_color(muted_foreground)
                 .child(item)
                 .into_any_element(),
         )
@@ -123,14 +132,16 @@ impl<D: SearchableListDelegate + 'static> ListDelegate for SearchableListAdapter
             .is_item_checked(ix, item, &self.selection_snapshot, cx);
         let disabled = !self.delegate.is_item_enabled(ix, item, cx);
         let size = self.size;
+        let theme = self.theme.clone();
 
         if let Some(el) = self.delegate.render_item(ix, item, is_checked, window, cx) {
-            return Some(
-                SearchableListItemElement::new(ix.row)
-                    .disabled(disabled)
-                    .with_size(size)
-                    .child(el),
-            );
+            let mut row = SearchableListItemElement::new(ix.row)
+                .disabled(disabled)
+                .with_size(size);
+            if let Some(theme) = theme.clone() {
+                row = row.theme(theme);
+            }
+            return Some(row.child(el));
         }
 
         let check_icon = self
@@ -145,14 +156,15 @@ impl<D: SearchableListDelegate + 'static> ListDelegate for SearchableListAdapter
             item.render(window, cx).into_any_element()
         });
 
-        Some(
-            SearchableListItemElement::new(ix.row)
-                .checked(is_checked)
-                .check_icon(check_icon)
-                .disabled(disabled)
-                .with_size(size)
-                .child(content.into_any_element()),
-        )
+        let mut row = SearchableListItemElement::new(ix.row)
+            .checked(is_checked)
+            .check_icon(check_icon)
+            .disabled(disabled)
+            .with_size(size);
+        if let Some(theme) = theme {
+            row = row.theme(theme);
+        }
+        Some(row.child(content.into_any_element()))
     }
 
     fn item_accessibility_label(&self, ix: IndexPath, _: &App) -> Option<SharedString> {

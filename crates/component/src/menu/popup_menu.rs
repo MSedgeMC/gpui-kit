@@ -4,7 +4,7 @@ use crate::actions::{SelectLeft, SelectRight};
 use crate::beyond_window::ExtendBeyondWindow as _;
 use crate::menu::menu_item::MenuItemElement;
 use crate::scroll::ScrollableElement;
-use crate::{ActiveTheme, ElementExt, Icon, IconName, Sizable as _, h_flex, v_flex};
+use crate::{ActiveTheme, ElementExt, Icon, IconName, Sizable as _, Theme, h_flex, v_flex};
 use crate::{Side, Size, kbd::Kbd};
 use gpui::{
     Action, Anchor, AnyElement, App, AppContext, AvailableSpace, Bounds, Context, DismissEvent,
@@ -364,6 +364,9 @@ pub struct PopupMenu {
     bounds: Bounds<Pixels>,
     size: Size,
     check_side: Side,
+    /// Paint the surface and rows with this theme instead of the application
+    /// theme. Set with [`PopupMenu::theme`] and inherited by submenus.
+    theme: Option<Theme>,
     /// Indexes of the items added as options that can be checked, so an
     /// unchecked one reports its state rather than reading as a command.
     checkable: HashSet<usize>,
@@ -420,6 +423,7 @@ impl PopupMenu {
             max_width: None,
             max_height: None,
             check_side: Side::Left,
+            theme: None,
             checkable: HashSet::new(),
             bounds: Bounds::default(),
             scrollable: false,
@@ -543,6 +547,16 @@ impl PopupMenu {
     /// Set the side to show check icon, default is `Side::Left`.
     pub fn check_side(mut self, side: Side) -> Self {
         self.check_side = side;
+        self
+    }
+
+    /// Paint this menu and its rows with `theme` instead of the application
+    /// theme.
+    ///
+    /// Use it for a menu opened from a subtree that has its own theme, such as
+    /// a dark viewer inside a light application. Submenus inherit the theme.
+    pub fn theme(mut self, theme: impl Into<Theme>) -> Self {
+        self.theme = Some(theme.into());
         self
     }
 
@@ -1375,6 +1389,13 @@ impl PopupMenu {
         const EDGE_PADDING: Pixels = px(4.);
         const INNER_PADDING: Rems = rems(0.5);
 
+        // Resolve the theme once into the few colours the row uses, so the
+        // immutable borrow of `cx` ends before the interactive handlers below.
+        let (border, muted_foreground) = {
+            let theme = self.theme.as_ref().unwrap_or_else(|| cx.theme());
+            (theme.border, theme.muted_foreground)
+        };
+
         let is_submenu = matches!(item, PopupMenuItem::Submenu { .. });
         let clickable = item.is_clickable();
 
@@ -1440,7 +1461,7 @@ impl PopupMenu {
                 .my_0p5()
                 .mx_neg_1()
                 .border_b(px(2.))
-                .border_color(cx.theme().border)
+                .border_color(border)
                 .disabled(true),
             PopupMenuItem::Label(label) => {
                 this.presentational().disabled(true).cursor_default().child(
@@ -1501,7 +1522,10 @@ impl PopupMenu {
                 let show_link_icon = *is_link && self.external_link_icon;
                 let action = action.as_ref().map(|action| action.boxed_clone());
                 let key = self.render_key_binding(action, window, cx);
-                let danger_text = danger_text_color(*danger, *disabled, cx.theme());
+                let danger_text = {
+                    let theme = self.theme.as_ref().unwrap_or_else(|| cx.theme());
+                    danger_text_color(*danger, *disabled, theme)
+                };
                 let icon = icon.clone().map(|icon| match danger_text {
                     Some(color) => icon.text_color(color),
                     None => icon,
@@ -1564,7 +1588,7 @@ impl PopupMenu {
                                         Icon::new(IconName::ExternalLink)
                                             .xsmall()
                                             .flex_shrink_0()
-                                            .text_color(cx.theme().muted_foreground),
+                                            .text_color(muted_foreground),
                                     ),
                             )
                         })
@@ -1627,7 +1651,7 @@ impl PopupMenu {
                                     })
                                     .xsmall()
                                     .flex_shrink_0()
-                                    .text_color(cx.theme().muted_foreground),
+                                    .text_color(muted_foreground),
                                 ),
                         ),
                 )
@@ -1721,16 +1745,20 @@ impl Render for PopupMenu {
         // `submenu()`-built children.
         let parent = cx.entity().downgrade();
         let parent_priority = self.priority;
+        let theme = self.theme.clone();
         for item in &self.menu_items {
             if let PopupMenuItem::Submenu { label, menu, .. } = item {
-                if menu.read(cx).parent_menu.is_none() {
-                    menu.update(cx, |menu, _| {
+                menu.update(cx, |menu, _| {
+                    if let Some(theme) = &theme {
+                        menu.theme = Some(theme.clone());
+                    }
+                    if menu.parent_menu.is_none() {
                         menu.parent_menu = Some(parent.clone());
                         menu.priority = parent_priority + 1;
                         menu.accessibility_label
                             .get_or_insert_with(|| label.clone());
-                    });
-                }
+                    }
+                });
             }
         }
 
@@ -1757,10 +1785,15 @@ impl Render for PopupMenu {
             .iter()
             .any(|item| item.has_left_icon(self.check_side));
 
+        let radius = self
+            .theme
+            .as_ref()
+            .map(|theme| theme.radius)
+            .unwrap_or_else(|| cx.theme().radius);
         let options = RenderOptions {
             has_left_icon,
             check_side: self.check_side,
-            radius: cx.theme().radius.min(px(8.)),
+            radius: radius.min(px(8.)),
         };
 
         v_flex()
@@ -1779,8 +1812,10 @@ impl Render for PopupMenu {
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::dismiss))
             .on_mouse_down_out(cx.listener(Self::on_mouse_down_out))
-            .popover_style(cx)
-            .text_color(cx.theme().popover_foreground)
+            .map(|this| match self.theme.as_ref() {
+                Some(theme) => this.popover_style_with(theme),
+                None => this.popover_style(cx),
+            })
             .relative()
             .occlude()
             .child(
@@ -1884,6 +1919,30 @@ mod tests {
         [PlainAction, ElementAction]
     );
     const ELEMENT_SHORTCUT_CONTEXT: &str = "popup_menu_test_element_shortcut";
+
+    #[gpui::test]
+    fn a_menu_paints_with_the_theme_it_was_given(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let theme = cx.update(|cx| {
+            let mut theme = cx.theme().clone();
+            theme.popover = gpui::red();
+            theme
+        });
+        let expected = gpui::Background::from(gpui::red());
+
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            PopupMenu::new(cx)
+                .theme(theme)
+                .item(PopupMenuItem::new("Themed"))
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let quads = cx.update(|window, _| window.painted_quads());
+        assert!(
+            quads.iter().any(|quad| quad.background == expected),
+            "the menu surface should paint with the theme it was given, not the app theme"
+        );
+    }
 
     #[test]
     fn an_item_icon_keeps_the_size_it_was_given() {

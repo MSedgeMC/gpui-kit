@@ -12,7 +12,7 @@ use crate::ThemeStyled as _;
 use crate::beyond_window::ExtendBeyondWindow as _;
 use crate::{
     ActiveTheme, Disableable, ElementExt as _, Icon, IconName, IndexPath, Sizable, Size,
-    StyleSized, StyledExt,
+    StyleSized, StyledExt, Theme,
     actions::Cancel,
     h_flex,
     input::{clear_button, input_style},
@@ -93,6 +93,8 @@ struct SelectOptions {
     menu_width: Length,
     menu_max_h: Length,
     scroll_bounce: Option<bool>,
+    /// Paint the dropdown with this theme instead of the application theme.
+    theme: Option<Theme>,
     disabled: bool,
     appearance: bool,
     focus_ring_enabled: bool,
@@ -111,6 +113,7 @@ impl Default for SelectOptions {
             menu_width: Length::Auto,
             menu_max_h: rems(20.).into(),
             scroll_bounce: None,
+            theme: None,
             disabled: false,
             appearance: true,
             focus_ring_enabled: true,
@@ -136,6 +139,8 @@ where
     icon: Option<Icon>,
     title_prefix: Option<SharedString>,
     focus_ring_enabled: bool,
+    /// Paint the dropdown with this theme instead of the application theme.
+    theme: Option<Theme>,
     /// The menu just opened: reveal the committed item on its first frame.
     reveal_selected: bool,
 }
@@ -304,6 +309,7 @@ where
             icon: None,
             title_prefix: None,
             focus_ring_enabled: true,
+            theme: None,
             reveal_selected: false,
         }
     }
@@ -536,6 +542,7 @@ where
             list.set_searchable(searchable, cx);
             list.delegate_mut().size = self.state.size;
             list.delegate_mut().highlight_matches = self.state.highlight_matches;
+            list.delegate_mut().theme = self.theme.clone();
         });
 
         if self.reveal_selected && self.state.open {
@@ -642,7 +649,10 @@ where
                                     Length::Auto => this.w(bounds.size.width),
                                     Length::Definite(w) => this.w(w),
                                 })
-                                .popover_style(cx)
+                                .map(|this| match self.theme.as_ref() {
+                                    Some(theme) => this.popover_style_with(theme),
+                                    None => this.popover_style(cx),
+                                })
                                 .child(
                                     List::new(&self.state.list)
                                         .when_some(
@@ -701,6 +711,17 @@ where
     /// Set the max height of the dropdown menu, default: 20rem.
     pub fn menu_max_h(mut self, max_h: impl Into<Length>) -> Self {
         self.options.menu_max_h = max_h.into();
+        self
+    }
+
+    /// Paint the dropdown and its rows with `theme` instead of the
+    /// application theme.
+    ///
+    /// Use it when the select sits in a subtree with its own theme, such as a
+    /// dark viewer inside a light application, so the popup matches that
+    /// subtree rather than the rest of the window.
+    pub fn theme(mut self, theme: impl Into<Theme>) -> Self {
+        self.options.theme = Some(theme.into());
         self
     }
 
@@ -875,6 +896,7 @@ where
             this.state.disabled = opts.disabled;
             this.state.appearance = opts.appearance;
             this.focus_ring_enabled = opts.focus_ring_enabled;
+            this.theme = opts.theme;
             this.icon = opts.icon;
             this.title_prefix = opts.title_prefix;
 
@@ -939,6 +961,91 @@ mod tests {
                 .pt(self.top)
                 .child(Select::new(&self.state).w(gpui::px(200.)))
         }
+    }
+
+    struct ThemedSelectProbe {
+        state: gpui::Entity<SelectState<SearchableVec<String>>>,
+        theme: crate::Theme,
+    }
+
+    impl gpui::Render for ThemedSelectProbe {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+
+            gpui::div().child(
+                Select::new(&self.state)
+                    .theme(self.theme.clone())
+                    .w(gpui::px(200.)),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn the_dropdown_paints_with_the_select_theme(cx: &mut TestAppContext) {
+        use crate::ActiveTheme as _;
+
+        cx.update(crate::init);
+        cx.update(|cx| gpui_base::set_popups_beyond_window(false, cx));
+        let theme = cx.update(|cx| {
+            let mut theme = cx.theme().clone();
+            theme.popover = gpui::red();
+            theme.tokens.accent = gpui::green().into();
+            theme
+        });
+
+        let state_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let window = cx.update(|cx| {
+            let state_slot = state_slot.clone();
+            let theme = theme.clone();
+            cx.open_window(Default::default(), move |window, cx| {
+                let items = vec!["Alpha".to_string(), "Beta".to_string()];
+                let state = cx.new(|cx| {
+                    SelectState::new(
+                        SearchableVec::new(items),
+                        Some(IndexPath::new(0)),
+                        window,
+                        cx,
+                    )
+                });
+                *state_slot.borrow_mut() = Some(state.clone());
+                let probe = cx.new(|_| ThemedSelectProbe { state, theme });
+                cx.new(|cx| crate::Root::new(probe, window, cx))
+            })
+        });
+        let window = cx.foreground_executor().block_test(window).unwrap();
+        let state = state_slot.borrow_mut().take().unwrap();
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        state.update(&mut cx, |state, cx| state.set_open(true, cx));
+        // The popup is deferred: it is placed and painted over the frames that
+        // follow the one that opened it.
+        for _ in 0..3 {
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+        }
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let quads = cx.update(|window, _| window.painted_quads());
+        assert!(
+            quads
+                .iter()
+                .any(|quad| quad.background == gpui::Background::from(gpui::red())),
+            "the dropdown surface should paint with the Select theme, not the app theme"
+        );
+        assert!(
+            quads
+                .iter()
+                .any(|quad| quad.background == gpui::Background::from(gpui::green())),
+            "the selected row should paint with the Select theme, not the app theme"
+        );
     }
 
     #[gpui::test]

@@ -36,7 +36,12 @@ const POPOVER_RING_INK: f32 = 0.1;
 /// token: a fixed black ring would all but vanish on a dark surface.
 ///
 pub(crate) fn popover_ring(cx: &App) -> Hsla {
-    cx.theme().foreground.alpha(POPOVER_RING_INK)
+    popover_ring_with(cx.theme())
+}
+
+/// The colour of a popup surface's hairline ring in `theme`.
+pub(crate) fn popover_ring_with(theme: &crate::Theme) -> Hsla {
+    theme.foreground.alpha(POPOVER_RING_INK)
 }
 
 /// shadcn/ui's popup surface shadow — a hairline `ring` plus `shadow-md` — at
@@ -156,6 +161,13 @@ pub trait ThemeStyled: Styled + Sized {
     /// drift apart. See [`popover_shadow`] for what the shadow is modelled on.
     fn popover_style(self, cx: &App) -> Self;
 
+    /// Give this element the surface, edge, shadow and radius of a popover,
+    /// painted from `theme` instead of the application theme.
+    ///
+    /// Use this for a popup opened from a subtree that has its own theme, so
+    /// the popup matches that subtree rather than the rest of the window.
+    fn popover_style_with(self, theme: &crate::Theme) -> Self;
+
     /// Round this element as far as its size allows — a circle if it is square,
     /// a pill if it is not — unless the theme squares its corners.
     ///
@@ -186,12 +198,15 @@ impl<T: Styled + Sized> ThemeStyled for T {
     }
 
     fn popover_style(self, cx: &App) -> Self {
-        let theme = cx.theme();
+        self.popover_style_with(cx.theme())
+    }
+
+    fn popover_style_with(self, theme: &crate::Theme) -> Self {
         // No border: the edge is the ring inside `popover_shadow`, which is how
         // shadcn draws it and the only way the shadow can show through it.
         self.bg(theme.popover)
             .text_color(theme.popover_foreground)
-            .shadow(popover_shadow(popover_ring(cx), 1.))
+            .shadow(popover_shadow(popover_ring_with(theme), 1.))
             .rounded(theme.radius)
     }
 }

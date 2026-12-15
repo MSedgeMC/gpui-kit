@@ -7,7 +7,7 @@ use gpui_base::A11yDisabledExt as _;
 
 use crate::{
     ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable, Size, StyleSized, StyledExt,
-    h_flex,
+    Theme, h_flex,
 };
 
 /// A single row element used inside searchable-list dropdowns (Select, ComboBox, MultiComboBox).
@@ -29,6 +29,8 @@ pub struct SearchableListItemElement {
     children: Vec<AnyElement>,
     /// The icon drawn at the trailing edge when `checked` is `true`.
     check_icon: Option<Icon>,
+    /// Paint this row with this theme instead of the application theme.
+    theme: Option<Theme>,
 }
 
 impl SearchableListItemElement {
@@ -42,6 +44,7 @@ impl SearchableListItemElement {
             disabled: false,
             children: Vec::new(),
             check_icon: Some(Icon::new(IconName::Check)),
+            theme: None,
         }
     }
 
@@ -54,6 +57,12 @@ impl SearchableListItemElement {
     /// Override the default check icon.
     pub fn check_icon(mut self, icon: impl Into<Icon>) -> Self {
         self.check_icon = Some(icon.into());
+        self
+    }
+
+    /// Paint this row with `theme` instead of the application theme.
+    pub fn theme(mut self, theme: impl Into<Theme>) -> Self {
+        self.theme = Some(theme.into());
         self
     }
 }
@@ -97,15 +106,27 @@ impl Styled for SearchableListItemElement {
 
 impl RenderOnce for SearchableListItemElement {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (radius, foreground, accent, accent_foreground, selected_bg, muted_foreground) = {
+            let theme = self.theme.as_ref().unwrap_or_else(|| cx.theme());
+            (
+                theme.radius,
+                theme.foreground,
+                theme.accent,
+                theme.accent_foreground,
+                theme.tokens.accent,
+                theme.muted_foreground,
+            )
+        };
+
         h_flex()
             .id(self.id)
             .relative()
             .gap_x_1()
             .py_1()
             .px_2()
-            .rounded(cx.theme().radius)
+            .rounded(radius)
             .text_base()
-            .text_color(cx.theme().foreground)
+            .text_color(foreground)
             .items_center()
             .justify_between()
             .input_text_size(self.size)
@@ -113,19 +134,14 @@ impl RenderOnce for SearchableListItemElement {
             .refine_style(&self.style)
             .when(!self.disabled, |this| {
                 this.when(!self.selected, |this| {
-                    this.hover(|this| {
-                        this.bg(cx.theme().accent.opacity(0.7))
-                            .text_color(cx.theme().accent_foreground)
-                    })
+                    this.hover(|this| this.bg(accent.opacity(0.7)).text_color(accent_foreground))
                 })
             })
             .when(self.selected, |this| {
-                this.bg(cx.theme().tokens.accent)
-                    .text_color(cx.theme().accent_foreground)
+                this.bg(selected_bg).text_color(accent_foreground)
             })
             .when(self.disabled, |this| {
-                this.cursor_not_allowed()
-                    .text_color(cx.theme().muted_foreground)
+                this.cursor_not_allowed().text_color(muted_foreground)
             })
             .child(
                 h_flex()
