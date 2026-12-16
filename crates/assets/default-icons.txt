@@ -26,8 +26,10 @@ icons/chevron-up.svg
 icons/chevrons-up-down.svg
 icons/circle-alert.svg
 icons/circle-check.svg
+icons/circle-slash.svg
 icons/circle-user.svg
 icons/circle-x.svg
+icons/circle.svg
 icons/close.svg
 icons/copy.svg
 icons/cpu.svg

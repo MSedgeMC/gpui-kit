@@ -1883,3 +1883,24 @@ TitleBar:
     zh-CN: 关闭
     zh-HK: 關閉
     zh-TW: 關閉
+Trace:
+  pending:
+    en: Pending
+    zh-CN: 等待中
+    zh-HK: 等待中
+  running:
+    en: Running
+    zh-CN: 运行中
+    zh-HK: 執行中
+  completed:
+    en: Completed
+    zh-CN: 已完成
+    zh-HK: 已完成
+  failed:
+    en: Failed
+    zh-CN: 失败
+    zh-HK: 失敗
+  skipped:
+    en: Skipped
+    zh-CN: 已跳过
+    zh-HK: 已略過
