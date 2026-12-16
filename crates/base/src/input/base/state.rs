@@ -3040,6 +3040,12 @@ impl<M: InputModeKind> InputBaseState<M> {
                 self.ime_marked_range = None;
             }
         }
+        // A press commits a composition that is still in progress, so the
+        // click places the caret where it landed instead of leaving it
+        // pinned to the marked range.
+        if self.ime_marked_range.is_some() {
+            self.unmark_text(window, cx);
+        }
 
         self.selecting = true;
         let (offset, line_end_affinity, columns_past_line_end) =
@@ -11592,6 +11598,48 @@ mod tests {
 
                 state.set_selected_range(1..1, cx);
                 assert_eq!(state.selected_range(), 0..0);
+            });
+        });
+    }
+
+    /// A press while composing commits the composition, so the click places
+    /// the caret where it landed instead of leaving it pinned to the marked
+    /// range.
+    #[gpui::test]
+    fn test_mouse_down_commits_ime_composition(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let input_view = InputView::build_textarea(cx, |state| state.default_value(""));
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.focus(window, cx);
+                state.replace_and_mark_text_in_range(None, "ni", Some(2..2), window, cx);
+                assert!(state.marked_text_range(window, cx).is_some());
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Press at the very start of the composed text.
+        let position = input.read_with(&cx, |state, _| {
+            let bounds = state
+                .range_to_bounds(&(0..2))
+                .expect("composed text bounds");
+            bounds.origin + point(px(1.), bounds.size.height * 0.5)
+        });
+        cx.simulate_mouse_down(position, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(position, MouseButton::Left, gpui::Modifiers::default());
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                assert!(
+                    state.marked_text_range(window, cx).is_none(),
+                    "a press commits the composition"
+                );
+                assert_eq!(state.value(), "ni");
+                assert_eq!(state.cursor(), 0);
             });
         });
     }
